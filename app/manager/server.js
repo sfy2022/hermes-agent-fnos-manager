@@ -1008,7 +1008,8 @@ const DEFAULT_APP_SETTINGS = {
   imageMirror: IMAGE_MIRROR,
   networkProxy: '',
   proxyRuntime: false,
-  webappPort: 0
+  webappPort: 0,
+  githubToken: ''
 }
 let appSettingsCache = null
 
@@ -1053,6 +1054,33 @@ async function getAppSettings() {
   return appSettingsCache
 }
 
+function maskGithubToken(token) {
+  const value = String(token || '')
+  if (!value) return ''
+  if (value.length <= 8) return '••••••••'
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`
+}
+
+function publicAppSettings(settings) {
+  return {
+    ...settings,
+    githubToken: maskGithubToken(settings.githubToken),
+    githubTokenConfigured: Boolean(settings.githubToken)
+  }
+}
+
+async function resolveGithubToken() {
+  const settings = await getAppSettings()
+  if (settings.githubToken) return settings.githubToken
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN
+  if (process.env.GH_TOKEN) return process.env.GH_TOKEN
+  for (const file of [CONFIG_ENV, path.join(DATA_DIR, '.env')]) {
+    const token = (await readEnv(file)).get('GITHUB_TOKEN')
+    if (token) return token
+  }
+  return ''
+}
+
 async function writeAppSettings(next) {
   const tmp = `${APP_SETTINGS_FILE}.tmp.${process.pid}`
   await fsp.writeFile(tmp, JSON.stringify(next, null, 2), { mode: 0o600 })
@@ -1090,6 +1118,20 @@ async function saveAppSettings(body) {
   }
   if (body.networkProxy !== undefined) next.networkProxy = validateProxyUrl(cleanValue(body.networkProxy))
   if (body.proxyRuntime !== undefined) next.proxyRuntime = Boolean(body.proxyRuntime)
+  if (body.githubToken !== undefined || body.clearGithubToken) {
+    const value = cleanValue(body.githubToken || '')
+    const masked = maskGithubToken(current.githubToken)
+    if (body.clearGithubToken) {
+      next.githubToken = ''
+    } else if (value && value !== masked) {
+      if (value.length < 20 || value.length > 255 || /\s/.test(value)) throw badRequest('GitHub Token 格式不正确')
+      next.githubToken = value
+    }
+  }
+  if (next.githubToken !== current.githubToken) {
+    versionsMem = null
+    try { await fsp.rm(VERSIONS_CACHE, { force: true }) } catch { /* 忽略 */ }
+  }
 
   let restart = false
   if (body.webappPort !== undefined) {
@@ -1129,7 +1171,7 @@ async function saveAppSettings(body) {
   await writeAppSettings(next)
   if (restart) await compose(['restart'], 180000)
   logLine('INFO', '应用设置已保存')
-  return { ok: true, settings: next, restarted: restart }
+  return { ok: true, settings: publicAppSettings(next), restarted: restart }
 }
 
 
@@ -2395,11 +2437,27 @@ function cmpSemver(a, b) {
 }
 
 async function fetchReleases() {
+  const token = await resolveGithubToken()
+  const headers = {
+    'User-Agent': 'hermes-agent-fnos-manager',
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28'
+  }
+  if (token) headers.Authorization = `Bearer ${token}`
   const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=30`, {
-    headers: { 'User-Agent': 'hermes-agent-fnos', Accept: 'application/vnd.github+json' },
-    signal: AbortSignal.timeout(12000)
+    headers,
+    signal: AbortSignal.timeout(15000)
   })
-  if (!res.ok) throw new Error(`GitHub Releases 请求失败（HTTP ${res.status}）`)
+  if (!res.ok) {
+    const remaining = res.headers.get('x-ratelimit-remaining')
+    const reset = Number(res.headers.get('x-ratelimit-reset') || 0)
+    const resetText = reset ? new Date(reset * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : ''
+    if (res.status === 401) throw new Error('GitHub Token 无效或已过期，请在应用设置中更新')
+    if ((res.status === 403 || res.status === 429) && remaining === '0') {
+      throw new Error(`GitHub API 速率已用尽（60 次/小时）${resetText ? `，约 ${resetText} 重置` : ''}。请在「应用设置 → GitHub Token」填写只读 Token，或设置 GITHUB_TOKEN 环境变量`)
+    }
+    throw new Error(`GitHub Releases 请求失败（HTTP ${res.status}${remaining ? `，剩余 ${remaining}` : ''}）`)
+  }
   return res.json()
 }
 
@@ -2743,7 +2801,7 @@ async function handleApi(req, res, pathname, url) {
   }
 
   if (method === 'GET' && pathname === '/api/app-settings') {
-    return json(res, 200, { installed: isInstalled(), settings: await getAppSettings(), webappPort: readWebappPort() })
+    return json(res, 200, { installed: isInstalled(), settings: publicAppSettings(await getAppSettings()), webappPort: readWebappPort() })
   }
 
   if (method === 'POST' && pathname === '/api/app-settings') {

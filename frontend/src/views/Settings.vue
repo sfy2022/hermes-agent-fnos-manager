@@ -194,6 +194,30 @@
             </div>
             <div class="text-xs text-slate-500 dark:text-slate-400">启用后让 Hermes 通过代理访问外部网络，保存后重启容器。</div>
           </div>
+
+          <n-form-item>
+            <template #label>
+              <div class="flex items-center gap-1.5">
+                <span>GitHub Token（可选）</span>
+                <n-tooltip><template #trigger><n-icon size="14" class="text-slate-400 cursor-help"><Help /></n-icon></template>
+                  用于 GitHub Releases 版本检查，避免未登录 API 每小时 60 次限流；只需只读权限
+                </n-tooltip>
+              </div>
+            </template>
+            <div class="flex gap-2 w-full">
+              <n-input
+                v-model:value="form.githubToken"
+                type="password"
+                show-password-on="click"
+                :placeholder="form.githubTokenConfigured ? '已配置，留空不修改' : 'ghp_... 或 github_pat_...'"
+                class="flex-1"
+              />
+              <n-button v-if="form.githubTokenConfigured" secondary @click="clearGithubToken">清除</n-button>
+            </div>
+            <div class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              也可以设置环境变量 <span class="code-chip">GITHUB_TOKEN</span>；应用设置里的值优先。Token 只保存在本机 0600 配置中，不会回显完整内容。
+            </div>
+          </n-form-item>
         </div>
       </n-card>
 
@@ -289,6 +313,9 @@ const form = reactive({
   imageMirror: 'docker.fnnas.com',
   networkProxy: '',
   proxyRuntime: false,
+  githubToken: '',
+  githubTokenConfigured: false,
+  githubTokenClear: false,
   provider: 'openrouter',
   model: '',
   baseUrl: ''
@@ -325,7 +352,9 @@ function snapshot() {
     apiKey: form.apiKey,
     imageMirror: form.imageMirror,
     networkProxy: form.networkProxy,
-    proxyRuntime: form.proxyRuntime
+    proxyRuntime: form.proxyRuntime,
+    githubToken: form.githubToken,
+    githubTokenClear: form.githubTokenClear
   }
 }
 
@@ -366,6 +395,9 @@ async function load() {
     form.imageMirror = s.imageMirror || 'docker.fnnas.com'
     form.networkProxy = s.networkProxy || ''
     form.proxyRuntime = Boolean(s.proxyRuntime)
+    form.githubToken = ''
+    form.githubTokenConfigured = Boolean(s.githubTokenConfigured)
+    form.githubTokenClear = false
     form.provider = settings.provider || 'openrouter'
     form.model = settings.model || ''
     form.baseUrl = settings.baseUrl || ''
@@ -401,7 +433,9 @@ async function saveAll() {
       customUrl: form.customUrl,
       imageMirror: form.imageMirror,
       networkProxy: form.networkProxy,
-      proxyRuntime: form.proxyRuntime
+      proxyRuntime: form.proxyRuntime,
+      githubToken: form.githubToken,
+      clearGithubToken: form.githubTokenClear
     })
     const result = await post('api/settings', {
       username: form.username,
@@ -449,6 +483,12 @@ async function switchRuntime(mode) {
   } finally {
     switching.value = false
   }
+}
+
+function clearGithubToken() {
+  form.githubToken = ''
+  form.githubTokenClear = true
+  form.githubTokenConfigured = false
 }
 
 function repair() {
